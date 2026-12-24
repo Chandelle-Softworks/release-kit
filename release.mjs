@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 // One way to release every app, the same on GitHub and on the ThinkPad. See README.md.
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fingerprint, isSigned, parseKey, signApk } from './lib/sign.mjs';
 import { filesOf, publish } from './lib/publish.mjs';
 import { KEYS_PER_APPROVAL, rounds } from './lib/rounds.mjs';
 import { nameOf, readApp, run, shell, stop } from './lib/tools.mjs';
-import { WHY, nutcracker } from './lib/vault.mjs';
+import { WHY, maySign, nutcracker, signInVault } from './lib/vault.mjs';
+import { newestTags, runsOf, schedule, tagsOut } from './lib/watch.mjs';
 
 const ORG = 'Chandelle-Softworks';
-const ROOT = process.env.RELEASE_KIT_WORK || join(process.env.LOCALAPPDATA || join(homedir(), '.local', 'share'), 'release-kit');
+let ROOT = process.env.RELEASE_KIT_WORK || join(process.env.LOCALAPPDATA || join(homedir(), '.local', 'share'), 'release-kit');
 const HELP = `On GitHub, in the app's folder (.github/workflows/release.yml does this):
   build <android|windows>       check, build and test, without any key
   sign [--throwaway]            sign the phone app with ANDROID_SIGNING_KEY
@@ -20,9 +21,12 @@ const HELP = `On GitHub, in the app's folder (.github/workflows/release.yml does
 On the ThinkPad, when GitHub cannot:
   local all <app>...            the three steps below, one after another
   local prepare <app>...        fetch each app's main branch, check, build and test it
-  local sign [<app>...]         sign everything prepared, with one Windows Hello approval per ${KEYS_PER_APPROVAL} keys
+  local sign [<app>...]         sign everything prepared, with no approval for a key that signs inside Nutcracker,
+                                and one Windows Hello approval per ${KEYS_PER_APPROVAL} keys for the others
   local publish [<app>...]      release what is signed
   local list                    what is prepared, signed and released
+  local watch <app>...          sign and release what GitHub built for a version tag, if it is not out yet. Asks nobody.
+  local schedule <app>...       run that every 10 minutes on this PC (--off to stop)
   --only android|windows        leave the other one out
   --windows-tested              the Windows app was tested some other way
 
@@ -32,7 +36,14 @@ Once for each new app:
 const argv = process.argv.slice(2);
 const flag = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 && !!argv.splice(i, 1); };
 const option = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv.splice(i, 2)[1] || stop(`--${name} needs a value`) : undefined; };
-const only = option('only'), named = option('name'), throwaway = flag('throwaway'), windowsTested = flag('windows-tested');
+const only = option('only'), named = option('name'), throwaway = flag('throwaway'), windowsTested = flag('windows-tested'), off = flag('off');
+// The scheduled pass has no window to print in, so it writes to a file, with the time
+if (flag('log')) {
+  mkdirSync(ROOT, { recursive: true });
+  const file = join(ROOT, 'watch.log'), write = (line) => appendFileSync(file, `${new Date().toLocaleString('sv')}  ${line}\n`);
+  console.log = write; console.error = write;
+  process.on('uncaughtExceptionMonitor', (e) => write(e.stack));
+}
 
 async function buildOne(app, platform, log, here) {
   const p = app.platforms[platform] || stop(`${app.name} has no ${platform} app`);
@@ -62,6 +73,8 @@ const github = {
   },
   sign() {
     const app = readApp(resolve('.')), out = join(app.folder, 'dist/release'), to = join(out, nameOf(app.platforms.android.file));
+    // The key is not on GitHub: the PC signs this build and releases it (local watch)
+    if (app.android.nutcracker?.sign && !throwaway) return console.log(`::notice::${app.name} ${app.version} is built. The PC signs it with Nutcracker and releases it.`);
     let key = parseKey(process.env.ANDROID_SIGNING_KEY, process.env.ANDROID_SIGNING_PASSWORD), certificate = app.android.certificate;
     if (!key) {
       if (!throwaway) stop('ANDROID_SIGNING_KEY is not set. Signed with any other key, this version could not update installed copies.');
@@ -76,6 +89,7 @@ const github = {
   async publish() {
     const app = readApp(resolve('.'));
     if (process.env.GITHUB_REF_NAME !== app.tag) stop(`The tag is ${process.env.GITHUB_REF_NAME}, but the app says ${app.version}`);
+    if (app.android?.nutcracker?.sign) return console.log('::notice::The PC releases this one.');
     const files = filesOf(app, join(app.folder, 'dist/release'), only);
     for (const f of files) if (!existsSync(f.path)) stop(`${f.name} is missing`);
     await publish(app, files);
@@ -119,18 +133,23 @@ const local = {
   sign(repos) {
     const jobs = (repos.length ? repos.map(checkName) : waiting('prepared')).map((repo) => {
       const s = load(repo), app = appOf(s), entries = app.android?.nutcracker || stop(`${app.name}: release.json does not say which Nutcracker entry holds its key`);
-      return { s, name: `${app.name} ${s.version}`, from: join(place(repo), 'out/unsigned.apk'), to: join(place(repo), 'out', nameOf(app.platforms.android.file)), certificate: app.android.certificate, entries };
+      return { s, app: app.name, version: s.version, name: `${app.name} ${s.version}`, from: join(place(repo), 'out/unsigned.apk'), to: join(place(repo), 'out', nameOf(app.platforms.android.file)), certificate: app.android.certificate, entries };
     }).filter((j) => j.s.stage === 'prepared');
     if (!jobs.length) return console.log('Nothing is waiting to be signed');
-    const bad = [];
-    for (const round of rounds(jobs)) inPrivateFolder((folder) => {
+    const bad = [], done = (j) => { save({ ...j.s, stage: 'signed' }); rmSync(j.from, { force: true }); };
+    for (const j of jobs.filter((x) => x.entries.sign)) {
+      const why = signInVault(j) || (isSigned(j.to, j.certificate) ? '' : 'Android\'s own checker refused the signed file');
+      if (why) { rmSync(j.to, { force: true }); bad.push(`${j.name} (${why})`); } else { done(j); console.log(`Nutcracker signed ${j.name}`); }
+    }
+    const asked = jobs.filter((x) => !x.entries.sign);
+    if (asked.length) for (const round of rounds(asked)) inPrivateFolder((folder) => {
       const plan = join(folder, 'plan.json');
       writeFileSync(plan, JSON.stringify(round.map(({ name, from, to, certificate }) => ({ name, from, to, certificate }))));
       const env = round.flatMap((j, i) => Object.entries(j.entries).flatMap(([part, entry]) => ['--env', `RELEASE_${i}_${part.toUpperCase()}=${entry}`]));
       console.log(`Waiting for one approval in Nutcracker for ${round.map((j) => j.name).join(', ')}`);
       const r = nutcracker(['run', ...env, '--', process.execPath, process.argv[1], 'sign-round', plan], { show: true });
       for (const j of round) {
-        if (isSigned(j.to, j.certificate)) { save({ ...j.s, stage: 'signed' }); rmSync(j.from, { force: true }); } else bad.push(j.name);
+        if (isSigned(j.to, j.certificate)) done(j); else bad.push(j.name);
       }
       if (WHY[r.status]) stop(`${WHY[r.status]}, so ${bad.join(', ')} ${bad.length > 1 ? 'are' : 'is'} not signed. Run "local sign" to try again.`);
     });
@@ -152,8 +171,62 @@ const local = {
     if (failed.length) stop(`Not released.\n${failed.join('\n')}`);
   },
   async all(repos) { await local.prepare(repos); local.sign(repos.filter((r) => load(r).stage === 'prepared')); await local.publish(repos); },
+  // GitHub built it, this PC signs and releases it. Every step can be repeated, so a pass that was cut short is finished by the next one.
+  async watch(repos) {
+    if (!repos.length) stop('Name the apps to watch');
+    repos.forEach(checkName);
+    ROOT = join(ROOT, 'watch');
+    const failed = [];
+    for (const repo of repos) {
+      try {
+        const begun = existsSync(join(place(repo), 'state.json')) && load(repo);
+        if (begun && begun.stage !== 'released') await finish(repo);
+        const out = tagsOut(`${ORG}/${repo}`);
+        for (const r of newestTags(runsOf(`${ORG}/${repo}`))) {
+          if (out.has(r.tag)) continue;
+          collect(repo, r);
+          await finish(repo);
+        }
+      } catch (e) { if (!e.plain) throw e; failed.push(`${repo}: ${e.message}`); }
+    }
+    if (failed.length) stop(failed.join('\n'));
+  },
+  schedule(repos) {
+    if (!off && !repos.length) stop('Name the apps to watch');
+    repos.forEach(checkName);
+    schedule(off ? null : repos);
+    console.log(off ? 'This PC no longer looks for builds' : `This PC looks for finished builds of ${repos.join(', ')} every 10 minutes while you are signed in to Windows`);
+  },
   list() { for (const stage of ['prepared', 'signed', 'released']) for (const r of waiting(stage)) console.log(`${r} ${load(r).version} ${stage}`); },
 };
+// What GitHub's machines made for a tag. Its files come from the run for exactly the commit the tag names.
+function collect(repo, { id, tag, sha }) {
+  const full = `${ORG}/${repo}`, home = place(repo), src = join(home, 'src'), out = join(home, 'out');
+  rmSync(home, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  const from = process.env.RELEASE_KIT_SOURCE ? `${process.env.RELEASE_KIT_SOURCE}/${repo}` : `https://github.com/${full}.git`;
+  run('git', ['clone', '-q', '--depth', '1', '--branch', tag, '-c', 'advice.detachedHead=false', '-c', 'core.autocrlf=false', '-c', 'core.longpaths=true', from, src]);
+  if (run('git', ['-C', src, 'rev-parse', 'HEAD']).trim() !== sha) stop(`${tag} was moved after GitHub built it, so that build is not used`);
+  const app = readApp(src), platforms = Object.keys(app.platforms);
+  if (app.tag !== tag) stop(`The tag is ${tag}, but the app says ${app.version}`);
+  if (!app.android?.nutcracker?.sign) stop(`${app.name}'s key does not sign inside Nutcracker, so GitHub releases it`);
+  for (const p of platforms) {
+    run('gh', ['run', 'download', String(id), '-R', full, '-n', `release-${p}`, '-D', out]);
+    const file = p === 'android' ? 'unsigned.apk' : nameOf(app.platforms[p].file);
+    if (!existsSync(join(out, file))) stop(`GitHub's build of ${tag} has no ${file}`);
+  }
+  save({ repo, version: app.version, sha, platforms, stage: 'prepared' });
+  console.log(`Fetched ${app.name} ${app.version} from GitHub`);
+}
+async function finish(repo) {
+  if (load(repo).stage === 'prepared') {
+    // Asking a key that is switched off would alert Josiah on every pass
+    const { sign } = appOf(load(repo)).android.nutcracker;
+    if (!maySign(sign)) stop(`Nutcracker key ${sign} is not switched on for signing, or Nutcracker is signed out`);
+    local.sign([repo]);
+  }
+  await local.publish([repo]);
+}
 function report(results, repos) {
   const failed = results.flatMap((r, i) => (r.status === 'rejected' ? [`${repos[i]}: ${r.reason.message}`] : []));
   if (failed.length) stop(`${failed.length} of ${repos.length} did not get through.\n${failed.join('\n')}`);

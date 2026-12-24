@@ -10,7 +10,14 @@ if (command === 'run') {
   if (v.answer === 'no') { console.error('Not approved, so nothing was done.'); process.exit(3); }
   const r = spawnSync(a[at + 1], a.slice(at + 2), { stdio: 'inherit', env: { ...process.env, ...Object.fromEntries(pairs.map(([k, e]) => [k, v.answer === 'spoil' ? 'spoilt' : v.entries[e].value])) } });
   process.exit(r.status);
-} else if (command === 'find') { for (const [n, e] of Object.entries(v.entries)) if (e.name.includes(a[0])) console.log(n, e.name); }
+} else if (command === 'signing') console.log(v.off ? 'It may not sign releases.' : 'It may sign releases.');
+else if (command === 'sign-apk') {
+  v.signed = [...(v.signed || []), { entry: a[0], app: value('app'), version: value('version') }]; save();
+  if (v.answer === 'signed out') { console.error('Nutcracker is not signed in, so nothing was signed.'); process.exit(4); }
+  const { signApk, parseKey } = await import('../lib/sign.mjs');
+  signApk(value('in'), value('out'), value('fingerprint'), parseKey(v.entries[a[0]].value));
+}
+else if (command === 'find') { for (const [n, e] of Object.entries(v.entries)) if (e.name.includes(a[0])) console.log(n, e.name); }
 else if (command === 'add') { const n = 2000000 + Object.keys(v.entries).length; v.entries[n] = { name: value('name'), value: readFileSync(0, 'utf8') }; save(); console.log(`Added “${value('name')}” (#${n}).`); }
 else if (command === 'request') { v.requests.push({ url: a[1], method: value('method'), body: JSON.parse(readFileSync(value('body-file'), 'utf8')) }); save(); console.log('{}'); }
 else process.exit(1);

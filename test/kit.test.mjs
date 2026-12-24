@@ -130,3 +130,40 @@ test('a new app gets a key that is kept and proved before GitHub has it', () => 
   assert.ok(r.text.includes(fingerprint(parseKey(kept))));
   assert.match(kit(['new', 'four', '--name', 'App Four']).text, /already has a signing key/);
 });
+
+test('GitHub builds, and this PC signs in Nutcracker and releases with nobody asked', () => {
+  const app = join(source, 'three'), about = JSON.parse(readFileSync(join(app, 'release.json'), 'utf8'));
+  about.android.nutcracker = { sign: 1000020 };
+  writeFileSync(join(app, 'release.json'), JSON.stringify(about));
+  writeFileSync(join(app, 'AndroidManifest.xml'), readFileSync(join(app, 'AndroidManifest.xml'), 'utf8').replace('versionName="1.0.2"', 'versionName="1.1.0"'));
+  git(app, 'add', 'release.json', 'AndroidManifest.xml'); git(app, 'commit', '-qm', 'y'); git(app, 'tag', 'v1.1.0');
+  const sha = git(app, 'rev-parse', 'HEAD').toString().trim();
+  // GitHub's half, with no key there
+  mkdirSync(join(app, 'dist/release'), { recursive: true });
+  cpSync(join(app, 'made.apk'), join(app, 'dist/release/unsigned.apk'));
+  const there = (c) => spawnSync(process.execPath, [join(KIT, 'release.mjs'), c], { cwd: app, encoding: 'utf8', env: { ...env, ANDROID_SIGNING_KEY: '', GITHUB_REF_NAME: 'v1.1.0' } });
+  for (const c of ['sign', 'publish']) assert.equal(there(c).status, 0, c);
+  assert.deepEqual(readdirSync(join(app, 'dist/release')), ['unsigned.apk']);
+  const releases = () => github().releases['Chandelle-Softworks/three'].filter((r) => !r.draft).map((r) => r.tag_name);
+  assert.ok(!releases().includes('v1.1.0'));
+
+  const run = { id: 7, head_branch: 'v1.1.0', head_sha: sha, path: '.github/workflows/release.yml' };
+  const set = (r) => writeFileSync(hub, JSON.stringify({ ...github(), runs: { 'Chandelle-Softworks/three': [r, { ...run, id: 6, head_branch: 'main' }] }, artifacts: { 7: { 'release-android': join(app, 'dist/release') } } }));
+  const say = (more) => writeFileSync(vaultFile, JSON.stringify({ ...vault(), off: false, answer: 'yes', approvals: [], signed: [], ...more }));
+  say(); set({ ...run, head_sha: 'f'.repeat(40) });
+  assert.match(kit(['local', 'watch', 'three']).text, /moved after GitHub built it/);
+  set(run); say({ off: true });
+  assert.match(kit(['local', 'watch', 'three']).text, /not switched on/);
+  assert.equal(vault().signed.length, 0, 'a key that is off was asked, which alerts every time');
+  say({ answer: 'signed out' });
+  assert.match(kit(['local', 'watch', 'three']).text, /not signed in/);
+  assert.ok(!releases().includes('v1.1.0'));
+  say();
+  let r = kit(['local', 'watch', 'three']);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(releases().includes('v1.1.0'));
+  assert.ok(isSigned(join(box, 'work/watch/three/out/three-v1.1.0.apk'), keys.three.certificate));
+  assert.deepEqual([vault().approvals.length, vault().signed], [0, [{ entry: '1000020', app: 'App three', version: '1.1.0' }]]);
+  r = kit(['local', 'watch', 'three']);
+  assert.deepEqual([r.code, r.text, vault().signed.length], [0, '', 1], 'a second pass did something');
+});
