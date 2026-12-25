@@ -19,5 +19,6 @@ else if (command === 'sign-apk') {
 }
 else if (command === 'find') { for (const [n, e] of Object.entries(v.entries)) if (e.name.includes(a[0])) console.log(n, e.name); }
 else if (command === 'add') { const n = 2000000 + Object.keys(v.entries).length; v.entries[n] = { name: value('name'), value: readFileSync(0, 'utf8') }; save(); console.log(`Added “${value('name')}” (#${n}).`); }
-else if (command === 'request') { v.requests.push({ url: a[1], method: value('method'), body: JSON.parse(readFileSync(value('body-file'), 'utf8')) }); save(); console.log('{}'); }
+else if (command === 'request' && v.answer === 'signed out') { console.error('Nutcracker is not signed in.'); process.exit(4); }
+else if (command === 'request') { v.requests.push({ url: a[1], method: value('method'), body: JSON.parse(readFileSync(value('body-file'), 'utf8')) }); save(); console.log('{"id":"t1"}'); }
 else process.exit(1);

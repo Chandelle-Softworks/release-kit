@@ -9,7 +9,8 @@ import { filesOf, publish } from './lib/publish.mjs';
 import { KEYS_PER_APPROVAL, rounds } from './lib/rounds.mjs';
 import { nameOf, readApp, run, shell, stop } from './lib/tools.mjs';
 import { WHY, maySign, nutcracker, signInVault } from './lib/vault.mjs';
-import { newestTags, runsOf, schedule, tagsOut } from './lib/watch.mjs';
+import { stuck } from './lib/stuck.mjs';
+import { newerThanAll, newestTags, runsOf, schedule, tagsOut } from './lib/watch.mjs';
 
 const ORG = 'Chandelle-Softworks';
 let ROOT = process.env.RELEASE_KIT_WORK || join(process.env.LOCALAPPDATA || join(homedir(), '.local', 'share'), 'release-kit');
@@ -178,16 +179,21 @@ const local = {
     ROOT = join(ROOT, 'watch');
     const failed = [];
     for (const repo of repos) {
+      let why = '';
       try {
         const begun = existsSync(join(place(repo), 'state.json')) && load(repo);
         if (begun && begun.stage !== 'released') await finish(repo);
         const out = tagsOut(`${ORG}/${repo}`);
         for (const r of newestTags(runsOf(`${ORG}/${repo}`))) {
           if (out.has(r.tag)) continue;
+          if (!r.passed) { if (newerThanAll(r.tag, out)) why = `GitHub did not build ${r.tag}: ${r.url}`; continue; }
           collect(repo, r);
           await finish(repo);
         }
-      } catch (e) { if (!e.plain) throw e; failed.push(`${repo}: ${e.message}`); }
+      } catch (e) { if (!e.plain) throw e; why = e.message; }
+      if (why) failed.push(`${repo}: ${why}`);
+      mkdirSync(ROOT, { recursive: true });
+      await stuck(join(ROOT, `${repo}.stuck.json`), repo, why);
     }
     if (failed.length) stop(failed.join('\n'));
   },

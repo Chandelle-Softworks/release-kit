@@ -147,7 +147,7 @@ test('GitHub builds, and this PC signs in Nutcracker and releases with nobody as
   const releases = () => github().releases['Chandelle-Softworks/three'].filter((r) => !r.draft).map((r) => r.tag_name);
   assert.ok(!releases().includes('v1.1.0'));
 
-  const run = { id: 7, head_branch: 'v1.1.0', head_sha: sha, path: '.github/workflows/release.yml' };
+  const run = { id: 7, head_branch: 'v1.1.0', head_sha: sha, path: '.github/workflows/release.yml', conclusion: 'success', html_url: 'https://run' };
   const set = (r) => writeFileSync(hub, JSON.stringify({ ...github(), runs: { 'Chandelle-Softworks/three': [r, { ...run, id: 6, head_branch: 'main' }] }, artifacts: { 7: { 'release-android': join(app, 'dist/release') } } }));
   const say = (more) => writeFileSync(vaultFile, JSON.stringify({ ...vault(), off: false, answer: 'yes', approvals: [], signed: [], ...more }));
   say(); set({ ...run, head_sha: 'f'.repeat(40) });
@@ -166,4 +166,28 @@ test('GitHub builds, and this PC signs in Nutcracker and releases with nobody as
   assert.deepEqual([vault().approvals.length, vault().signed], [0, [{ entry: '1000020', app: 'App three', version: '1.1.0' }]]);
   r = kit(['local', 'watch', 'three']);
   assert.deepEqual([r.code, r.text, vault().signed.length], [0, '', 1], 'a second pass did something');
+});
+
+test('a stuck release is told once, on the screen when Volet Ballet is out of reach, and closed when it is over', () => {
+  const repo = 'Chandelle-Softworks/two', bad = { id: 9, head_branch: 'v9.0.0', head_sha: 'x', path: '.github/workflows/release.yml', conclusion: 'failure', html_url: 'https://run/9' };
+  const runs = (list) => writeFileSync(hub, JSON.stringify({ ...github(), runs: { [repo]: list } }));
+  const toast = join(box, 'toast.txt'), pass = (minutes = '0') => kit(['local', 'watch', 'two'], { RELEASE_KIT_STUCK_MINUTES: minutes, RELEASE_KIT_TOAST: toast });
+  const asked = () => vault().requests.filter((q) => /api\/tasks/.test(q.url));
+  writeFileSync(vaultFile, JSON.stringify({ ...vault(), answer: 'signed out', requests: [] }));
+  runs([{ ...bad, conclusion: null }]);
+  assert.equal(pass().text, '', 'a build that is still running is not stuck');
+  runs([{ ...bad, id: 8, head_branch: 'v0.0.1' }]);
+  assert.equal(pass().text, '', 'an old failed build is not stuck');
+  runs([bad]);
+  for (let i = 0; i < 2; i++) assert.match(pass().text, /did not build v9/);
+  assert.ok(!existsSync(toast), 'too early');
+  pass('30'); assert.ok(!existsSync(toast), 'too early');
+  pass(); assert.match(readFileSync(toast, 'utf8'), /two: a release is stuck[^]*v9\.0\.0/);
+  writeFileSync(vaultFile, JSON.stringify({ ...vault(), answer: 'yes' }));
+  pass(); pass();
+  assert.deepEqual(asked().map((q) => [q.method, q.body.assignee, q.body.project_id]), [['POST', 'Josiah', 'two']]);
+  runs([]);
+  assert.equal(pass().text, '');
+  assert.deepEqual(asked().slice(1).map((q) => [q.method, q.body.status]), [['PATCH', 'done']]);
+  pass(); assert.equal(asked().length, 2);
 });
