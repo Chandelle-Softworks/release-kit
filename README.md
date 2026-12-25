@@ -19,7 +19,7 @@ node release.mjs local watch magpie                  # once, now
 
 Each pass fetches the build of a version tag that is not released yet, checks that it was made from the commit the tag names, has Nutcracker sign it, checks the result with Android's own tool, and releases the phone and Windows apps together.
 
-The scheduled pass needs the PC on, Josiah signed in to Windows (the screen may be locked), and Nutcracker running and signed in. A PC that was asleep or off catches up when it is back; it is never woken for this. GitHub keeps a build for the time set under the repository's Actions settings (90 days unless changed). What happened is in `%LOCALAPPDATA%\release-kit\watch.log`. Nothing tells Josiah when a pass fails; it is only in that log, and the next pass tries again.
+The scheduled pass needs the PC on, Josiah signed in to Windows (the screen may be locked), and Nutcracker running and signed in. A PC that was asleep or off catches up when it is back; it is never woken for this. GitHub keeps a build for the time set under the repository's Actions settings (90 days unless changed). What happened is in `%LOCALAPPDATA%\release-kit\watch.log`. The next pass tries again after a failure. When an app has been stuck for half an hour, because a pass keeps failing or GitHub did not build the tag, Josiah gets an urgent task in Volet Ballet, which also shows in his Microsoft To Do. It closes itself when the release is out. With Nutcracker signed out Volet Ballet cannot be reached, so Windows shows a notification on the PC instead. A PC that is off tells nobody.
 
 It needs Nutcracker 1.5.34 or newer, and an app for Android 7 or newer.
 
