@@ -168,6 +168,43 @@ test('GitHub builds, and this PC signs in Nutcracker and releases with nobody as
   assert.deepEqual([r.code, r.text, vault().signed.length], [0, '', 1], 'a second pass did something');
 });
 
+test('a version older than the newest one released stays back, fetched already or not', () => {
+  const app = join(source, 'three'), repo = 'Chandelle-Softworks/three', manifest = join(app, 'AndroidManifest.xml');
+  const built = (id, version) => {
+    writeFileSync(manifest, readFileSync(manifest, 'utf8').replace(/versionName="[^"]+"/, `versionName="${version}"`));
+    git(app, 'commit', '-qam', version); git(app, 'tag', `v${version}`);
+    return { id, head_branch: `v${version}`, head_sha: git(app, 'rev-parse', 'HEAD').toString().trim(), path: '.github/workflows/release.yml', conclusion: 'success', html_url: `https://run/${id}` };
+  };
+  const files = { 'release-android': join(app, 'dist/release') };
+  const set = (runs, more = {}) => writeFileSync(hub, JSON.stringify({ ...github(), ...more, runs: { [repo]: runs }, artifacts: Object.fromEntries(runs.map((r) => [r.id, files])) }));
+  const say = (more) => writeFileSync(vaultFile, JSON.stringify({ ...vault(), off: false, answer: 'yes', approvals: [], signed: [], ...more }));
+  const releases = () => github().releases[repo].filter((r) => !r.draft).map((r) => r.tag_name);
+  const quiet = (why) => { const r = kit(['local', 'watch', 'three']); assert.deepEqual([r.code, r.text, vault().signed], [0, '', []], why); };
+  assert.ok(releases().includes('v1.1.0'));
+
+  // Its failed build was run again and passed, after a newer version was out
+  const old = built(20, '1.0.5');
+  say(); set([old]);
+  quiet('an older version was signed or released');
+  assert.ok(!releases().includes('v1.0.5'));
+
+  // Fetched and waiting for Nutcracker, while a newer version is released by hand
+  const waits = built(21, '1.2.0');
+  say({ off: true }); set([old, waits]);
+  assert.match(kit(['local', 'watch', 'three']).text, /not switched on/);
+  const all = github().releases;
+  say(); set([old, waits], { releases: { ...all, [repo]: [...all[repo], { id: 900, tag_name: 'v1.2.1', draft: false, assets: [] }] } });
+  quiet('a fetched build was finished after a newer version was out');
+  assert.ok(!releases().includes('v1.2.0'));
+
+  // The next version still goes out by itself
+  set([old, waits, built(22, '1.3.0')]);
+  const r = kit(['local', 'watch', 'three']);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(releases().includes('v1.3.0'));
+  assert.deepEqual(vault().signed.map((s) => s.version), ['1.3.0']);
+});
+
 test('a stuck release is told once, on the screen when Volet Ballet is out of reach, and closed when it is over', () => {
   const repo = 'Chandelle-Softworks/two', bad = { id: 9, head_branch: 'v9.0.0', head_sha: 'x', path: '.github/workflows/release.yml', conclusion: 'failure', html_url: 'https://run/9' };
   const runs = (list) => writeFileSync(hub, JSON.stringify({ ...github(), runs: { [repo]: list } }));
