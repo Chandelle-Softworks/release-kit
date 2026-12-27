@@ -182,11 +182,13 @@ const local = {
       let why = '';
       try {
         const begun = existsSync(join(place(repo), 'state.json')) && load(repo);
-        if (begun && begun.stage !== 'released') await finish(repo);
-        const out = tagsOut(`${ORG}/${repo}`);
+        let out = tagsOut(`${ORG}/${repo}`);
+        // Something newer is out, so this one stays back. One that is partly out is still finished.
+        const late = (tag) => !out.has(tag) && !newerThanAll(tag, out);
+        if (begun && begun.stage !== 'released' && !late(`v${begun.version}`)) { await finish(repo); out = tagsOut(`${ORG}/${repo}`); }
         for (const r of newestTags(runsOf(`${ORG}/${repo}`))) {
-          if (out.has(r.tag)) continue;
-          if (!r.passed) { if (newerThanAll(r.tag, out)) why = `GitHub did not build ${r.tag}: ${r.url}`; continue; }
+          if (out.has(r.tag) || late(r.tag)) continue;
+          if (!r.passed) { why = `GitHub did not build ${r.tag}: ${r.url}`; continue; }
           collect(repo, r);
           await finish(repo);
         }
